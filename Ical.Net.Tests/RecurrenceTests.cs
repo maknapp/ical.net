@@ -937,13 +937,13 @@ public class RecurrenceTests(SerializerVersion serializerVersion)
 
         var recurringPeriods1 = new RecurrenceRule(
             "FREQ=YEARLY;WKST=MO;BYDAY=MO;BYWEEKNO=1,3,5,7,9,11,13,15,17,19,21,23,25,27,29,31,33,35,37,39,41,43,45,47,49,51,53")
-            .Evaluate(start, start)
+            .Evaluate(start)
             .TakeWhileBefore(end)
             .ToList();
 
         var recurringPeriods2 = new RecurrenceRule(
             "FREQ=YEARLY;WKST=MO;BYDAY=MO;BYWEEKNO=53,51,49,47,45,43,41,39,37,35,33,31,29,27,25,23,21,19,17,15,13,11,9,7,5,3,1")
-            .Evaluate(start, start)
+            .Evaluate(start)
             .TakeWhileBefore(end)
             .ToList();
 
@@ -2306,7 +2306,7 @@ public class RecurrenceTests(SerializerVersion serializerVersion)
         var end = new CalDateTime(2019, 12, 31);
 
         var occurrences = new RecurrenceRule("FREQ=YEARLY;BYDAY=MO;BYWEEKNO=2")
-            .Evaluate(start, start.ToZonedDateTime(_tzid)).TakeWhileBefore(end).ToList();
+            .Evaluate(start, CalendarTimeZoneProviders.TzdbWithAliases[_tzid]).TakeWhileBefore(end).ToList();
 
         Assert.That(occurrences, Has.Count.EqualTo(1));
         Assert.That(occurrences.First(), Is.EqualTo(new CalDateTime(2019, 1, 7).ToZonedDateTime(_tzid)));
@@ -2322,7 +2322,7 @@ public class RecurrenceTests(SerializerVersion serializerVersion)
         var end = new CalDateTime(2020, 12, 31);
 
         var occurrences = new RecurrenceRule("FREQ=WEEKLY;BYDAY=MO;BYMONTH=1")
-            .Evaluate(start, start.ToZonedDateTime(_tzid)).TakeWhileBefore(end).ToList();
+            .Evaluate(start, CalendarTimeZoneProviders.TzdbWithAliases[_tzid]).TakeWhileBefore(end).ToList();
 
         Assert.That(occurrences, Has.Count.EqualTo(4));
         using (Assert.EnterMultipleScope())
@@ -2362,7 +2362,7 @@ public class RecurrenceTests(SerializerVersion serializerVersion)
         var end = new CalDateTime(2020, 12, 31);
 
         var occurrences = new RecurrenceRule("FREQ=MONTHLY;BYDAY=MO;BYMONTH=1")
-            .Evaluate(start, start.ToZonedDateTime(_tzid)).TakeWhileBefore(end).ToList();
+            .Evaluate(start, CalendarTimeZoneProviders.TzdbWithAliases[_tzid]).TakeWhileBefore(end).ToList();
 
         Assert.That(occurrences, Has.Count.EqualTo(4));
         using (Assert.EnterMultipleScope())
@@ -2384,7 +2384,7 @@ public class RecurrenceTests(SerializerVersion serializerVersion)
         var rp = RecurrenceRule.Parse("FREQ=WEEKLY;UNTIL=20251126T120000;INTERVAL=1;BYDAY=MO");
         var start = new CalDateTime(2010, 11, 27, 9, 0, 0);
 
-        var lastOccurrence = rp.Evaluate(start, start.ToZonedDateTime(_tzid))
+        var lastOccurrence = rp.Evaluate(start, CalendarTimeZoneProviders.TzdbWithAliases[_tzid])
             .TakeWhileBefore(rp.Until!)
             .Last();
 
@@ -2595,10 +2595,9 @@ public class RecurrenceTests(SerializerVersion serializerVersion)
         var pattern = new RecurrenceRule("FREQ=SECONDLY;INTERVAL=10");
 
         var startDate = new CalDateTime(2008, 3, 30, 23, 59, 40);
-        var fromDate = startDate.ToZonedDateTime("US/Eastern");
         var toDate = new CalDateTime(2008, 3, 31, 0, 0, 11);
 
-        var occurrences = pattern.Evaluate(startDate, fromDate)
+        var occurrences = pattern.Evaluate(startDate, CalendarTimeZoneProviders.TzdbWithAliases["US/Eastern"])
             .TakeWhileBefore(toDate)
             .ToList();
 
@@ -2615,20 +2614,24 @@ public class RecurrenceTests(SerializerVersion serializerVersion)
     [Test, Category("Recurrence")]
     public void RecurrenceRule2()
     {
-        // NOTE: evaluators are generally not meant to be used directly like this.
-        // However, this does make a good test to ensure they behave as they should.
-        var pattern = new RecurrenceRule("FREQ=MINUTELY;INTERVAL=1");
+        var pattern = RecurrenceRule.Parse("FREQ=MINUTELY;INTERVAL=1");
 
-        var us = new CultureInfo("en-US");
+        var evt = new CalendarEvent
+        {
+            Start = new CalDateTime(2008, 3, 31, 0, 0, 10),
+            RecurrenceRule = pattern
+        };
 
-        var startDate = CalDateTime.FromDateTime(DateTime.Parse("3/31/2008 12:00:10 AM", us));
-        var fromDate = CalDateTime.FromDateTime(DateTime.Parse("4/1/2008 10:08:10 AM", us));
-        var toDate = CalDateTime.FromDateTime(DateTime.Parse("4/1/2008 10:43:23 AM", us));
+        var tz = CalendarTimeZoneProviders.TzdbWithAliases["America/New_York"];
 
-        var occurrences = pattern.Evaluate(startDate, fromDate)
-            .TakeWhileBefore(toDate);
+        var fromDate = tz.AtStrictly(new(2008, 4, 1, 10, 8, 10));
+        var toDate = tz.AtStrictly(new(2008, 4, 1, 10, 43, 23)).ToInstant();
 
-        Assert.That(occurrences.Count, Is.Not.EqualTo(0));
+        var occurrences = evt.GetOccurrences(fromDate)
+            .TakeWhileBefore(toDate)
+            .ToList();
+
+        Assert.That(occurrences, Is.Not.Empty);
     }
 
     [Test, Category("Recurrence")]
@@ -2725,25 +2728,25 @@ public class RecurrenceTests(SerializerVersion serializerVersion)
         var evtStart = new CalDateTime(2006, 12, 1);
         var evtEnd = new CalDateTime(2007, 1, 1);
 
+        var evt = new CalendarEvent
+        {
+            Start = evtStart,
+            End = evtEnd,
+            RecurrenceRule = rpattern
+        };
+
+        var tz = CalendarTimeZoneProviders.TzdbWithAliases["America/New_York"];
+        var end = tz.AtStrictly(new(2007, 1, 1, 0, 0, 0)).ToInstant();
+
         // Add the exception dates
-        var occurrences = rpattern.Evaluate(evtStart, evtStart)
-            .TakeWhileBefore(evtEnd)
+        var occurrences = evt.GetOccurrences(tz)
+            .TakeWhileBefore(end)
+            .Select(x => x.Start.Day)
             .ToList();
 
-        Assert.That(occurrences, Has.Count.EqualTo(10));
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(occurrences[0].Day, Is.EqualTo(2));
-            Assert.That(occurrences[1].Day, Is.EqualTo(3));
-            Assert.That(occurrences[2].Day, Is.EqualTo(9));
-            Assert.That(occurrences[3].Day, Is.EqualTo(10));
-            Assert.That(occurrences[4].Day, Is.EqualTo(16));
-            Assert.That(occurrences[5].Day, Is.EqualTo(17));
-            Assert.That(occurrences[6].Day, Is.EqualTo(23));
-            Assert.That(occurrences[7].Day, Is.EqualTo(24));
-            Assert.That(occurrences[8].Day, Is.EqualTo(30));
-            Assert.That(occurrences[9].Day, Is.EqualTo(31));
-        }
+        var expectedDays = new List<int> { 2, 3, 9, 10, 16, 17, 23, 24, 30, 31 };
+
+        Assert.That(occurrences, Is.EquivalentTo(expectedDays));
     }
 
     [Test]
@@ -5032,6 +5035,91 @@ END:VCALENDAR";
         {
             new LocalDateTime(2025, 1, 13, 9, 0),
             new LocalDateTime(2025, 1, 20, 9, 0),
+        }));
+    }
+
+    [Test]
+    public void OccurrencesStillRunningAtPeriodStartAreIncludedAcrossTwoHourDstChange()
+    {
+        // Antarctica/Troll switches between +00 and +02, so a nominal day spanning
+        // the October fall-back lasts 26 hours instead of 24.
+        var evt = new CalendarEvent
+        {
+            Start = new CalDateTime(2025, 10, 1, 0, 0, 0, "Antarctica/Troll"),
+            Duration = Duration.FromDays(1),
+            RecurrenceRule = new RecurrenceRule(FrequencyType.Minutely, 30),
+        };
+
+        var tz = DateTimeZoneProviders.Tzdb["Antarctica/Troll"];
+        var result = evt.GetOccurrences(tz, Instant.FromUtc(2025, 10, 26, 10, 0))
+            .Take(2)
+            .Select(x => x.Start.ToInstant())
+            .ToList();
+
+        Assert.That(result, Is.EqualTo(new[]
+        {
+            // Starts 10:30 local (+02), ends Oct 26 10:30 local (+00) = 10:30 UTC
+            Instant.FromUtc(2025, 10, 25, 8, 30),
+            Instant.FromUtc(2025, 10, 25, 9, 0),
+        }));
+    }
+
+    [Test]
+    public void OverlappingOccurrencesHandleChangedTimeZoneRule()
+    {
+        var tz = DateTimeZoneProviders.Tzdb["Pacific/Apia"];
+        var start = tz.AtStrictly(new LocalDateTime(2011, 12, 23, 0, 0));
+
+        var evt = new CalendarEvent
+        {
+            Start = CalDateTime.FromZonedDateTime(start),
+            Duration = Duration.FromWeeks(1),
+            RecurrenceRule = new RecurrenceRule(FrequencyType.Minutely, 30),
+        };
+
+        var periodStart = tz.AtStrictly(new LocalDateTime(2011, 12, 31, 0, 0));
+
+        var result = evt.GetOccurrences(periodStart)
+            .Take(2)
+            .Select(x => x.Start)
+            .ToList();
+
+        // Apia skipped 2011-12-30 entirely, so starting at the 31st (8 calendar days)
+        // should still show the 2nd and 3rd occurrences of the event.
+        Assert.That(result, Is.EqualTo(new[]
+        {
+            tz.AtStrictly(new LocalDateTime(2011, 12, 23, 0, 30)),
+            tz.AtStrictly(new LocalDateTime(2011, 12, 23, 1, 0)),
+        }));
+    }
+
+    [Test]
+    public void OverlappingOccurrencesWithNominalDurationShorterThanFrequency()
+    {
+        var tz = DateTimeZoneProviders.Tzdb["America/New_York"];
+        var start = tz.AtStrictly(new LocalDateTime(2000, 1, 2, 0, 0));
+
+        var evt = new CalendarEvent
+        {
+            Start = CalDateTime.FromZonedDateTime(start),
+            Duration = Duration.FromWeeks(1),
+            RecurrenceRule = new RecurrenceRule(FrequencyType.Yearly)
+            {
+                ByYearDay = [1, 364]
+            }
+        };
+
+        var periodStart = tz.AtStrictly(new LocalDateTime(2027, 1, 1, 0, 0));
+
+        var result = evt.GetOccurrences(periodStart)
+            .Take(2)
+            .Select(x => x.Start)
+            .ToList();
+
+        Assert.That(result, Is.EqualTo(new[]
+        {
+            tz.AtStrictly(new LocalDateTime(2026, 12, 30, 0, 0)),
+            tz.AtStrictly(new LocalDateTime(2027, 1, 2, 0, 0)),
         }));
     }
 }

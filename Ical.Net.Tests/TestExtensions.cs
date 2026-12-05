@@ -26,20 +26,19 @@ internal static class TestExtensions
     public static IEnumerable<ZonedDateTime> TakeWhileBefore(this IEnumerable<ZonedDateTime> sequence, CalDateTime periodEnd)
         => sequence.TakeWhile(p => p.ToInstant() < periodEnd.ToZonedDateTime("America/New_York").ToInstant());
 
-    public static IEnumerable<ZonedDateTime> Evaluate(this RecurrenceRule pattern, CalDateTime referenceDate, CalDateTime periodStart, EvaluationOptions? options = null)
+    public static IEnumerable<ZonedDateTime> Evaluate(this RecurrenceRule pattern, CalDateTime referenceDate, EvaluationOptions? options = null)
     {
-        var zonedStart = periodStart.ToZonedDateTime("America/New_York");
-        return pattern.Evaluate(referenceDate, zonedStart, options);
+        return pattern.Evaluate(referenceDate, CalendarTimeZoneProviders.TzdbWithAliases["America/New_York"], options);
     }
 
-    public static IEnumerable<ZonedDateTime> Evaluate(this RecurrenceRule pattern, CalDateTime referenceDate, ZonedDateTime periodStart, EvaluationOptions? options = null)
+    public static IEnumerable<ZonedDateTime> Evaluate(this RecurrenceRule pattern, CalDateTime referenceDate, DateTimeZone timeZone, EvaluationOptions? options = null)
     {
-        return new RecurrenceRuleEvaluator(pattern, referenceDate, periodStart, CalendarTimeZoneProviders.TzdbWithAliases, options).Evaluate();
+        return new RecurrenceRuleEvaluator(pattern, referenceDate, timeZone, CalendarTimeZoneProviders.TzdbWithAliases, options).Evaluate();
     }
 
     public static ZonedDateTime ToZonedDateTime(this CalDateTime value, string zoneId)
     {
-        var tz = CalendarTimeZoneProviders.TzdbWithAliases[zoneId];
+        var tz = CalendarTimeZoneProviders.TzdbWithAliases[zoneId]; 
         return value.ToZonedOrDefault(tz, CalendarTimeZoneProviders.TzdbWithAliases).WithZone(tz);
     }
 

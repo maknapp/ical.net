@@ -19,7 +19,6 @@ internal sealed class RecurrenceRuleEvaluator
 {
     private readonly ByRuleValues _rule;
     private readonly CalDateTime _referenceDate;
-    private readonly Instant? _periodStart;
     private readonly EvaluationOptions? _options;
 
     private readonly int? _count;
@@ -41,12 +40,10 @@ internal sealed class RecurrenceRuleEvaluator
         RecurrenceRule rule,
         CalDateTime referenceDate,
         DateTimeZone timeZone,
-        Instant? periodStart,
         IDateTimeZoneProvider timeZoneProvider,
         EvaluationOptions? options)
     {
         _referenceDate = referenceDate;
-        _periodStart = periodStart;
         _options = options;
 
         // Copy rule values
@@ -64,24 +61,32 @@ internal sealed class RecurrenceRuleEvaluator
         _seedLimit = GetSeedLimit();
     }
 
-    public RecurrenceRuleEvaluator(
-        RecurrenceRule rule,
-        CalDateTime referenceDate,
-        ZonedDateTime periodStart,
-        IDateTimeZoneProvider timeZoneProvider,
-        EvaluationOptions? options)
-        : this(rule, referenceDate, periodStart.Zone, periodStart.ToInstant(), timeZoneProvider, options) { }
+    public IEnumerable<ZonedDateTime> Evaluate(Instant startInstant, OccurrenceDurationCalculator durationCalculator)
+    {
+        // If there is a count, then all occurrences must
+        // be evaluated to count them correctly.
+        if (_count != null)
+        {
+            return Evaluate();
+        }
+
+        // Determine where to start evaluation
+        _seed = GetEvaluationStartTime(startInstant, durationCalculator);
+
+        return EvaluateStartingAtSeed();
+    }
 
     public IEnumerable<ZonedDateTime> Evaluate()
     {
-        var evaluatedValuesCount = 0;
-
-        // Determine where to start evaluation
+        // Start evaluation at the reference date
         _seed = _zonedReferenceDate;
-        if (_periodStart != null && _count == null)
-        {
-            _seed = SkipToByInterval(_seed, _periodStart.Value.InZone(_seed.Zone));
-        }
+
+        return EvaluateStartingAtSeed();
+    }
+
+    private IEnumerable<ZonedDateTime> EvaluateStartingAtSeed()
+    {
+        var evaluatedValuesCount = 0;
 
         // Instant that all results must be greater than. Start with
         // the reference date minus 1s (minimum date resolution).
@@ -117,6 +122,64 @@ internal sealed class RecurrenceRuleEvaluator
         }
     }
 
+
+    /// <summary>
+    /// Calculates the latest possible datetime to start evaluation at that will
+    /// still produce all occurrences that occur during <paramref name="startInstant"/>.
+    /// This includes occurrences that start before the start instant but end after.
+    /// </summary>
+    private ZonedDateTime GetEvaluationStartTime(
+        Instant startInstant,
+        OccurrenceDurationCalculator durationCalculator)
+    {
+        var startZoned = startInstant.InZone(_zonedReferenceDate.Zone);
+
+        var seedCandidate = SkipToByInterval(_zonedReferenceDate, startZoned);
+
+        if (seedCandidate == _zonedReferenceDate)
+        {
+            // If the seed candidate is the reference date, then
+            // it is already the earliest possible seed.
+            return seedCandidate;
+        }
+
+        // Check if the previous interval would overlap with
+        // the current seed start value. If so, then move the
+        // seed back to the previous interval.
+        var offset = 1;
+        var referenceStartInstant = _zonedReferenceDate.ToInstant();
+        while (seedCandidate.ToInstant() > referenceStartInstant)
+        {
+            // Get the previous seed by adding from the reference date with an interval offset.
+            // This avoids calculating the previous seed by subtracting period values, which
+            // can cause issues (e.g. plus P1M minus P1M is not always the same).
+            var previousSeed = SkipToByInterval(_zonedReferenceDate, startZoned, offset++);
+
+            var previousSeedEnd = durationCalculator.CalculateEnd(previousSeed);
+
+            // If the previous seed cannot overlap with the start instant,
+            // then use the seed candidate as the seed.
+            if (previousSeedEnd.ToInstant() <= startInstant)
+            {
+                break;
+            }
+
+            // The previous seed overlaps with the start instant,
+            // so keep looking backwards until we find a non-overlapping seed.
+            seedCandidate = previousSeed;
+        }
+
+        //Debug.Assert(seedCandidate == seedCandidate2, "Seed candidate mismatch between two methods of calculating the seed.");
+
+        // Make sure the value is never earlier than the reference date
+        if (seedCandidate.ToInstant() < referenceStartInstant)
+        {
+            return _zonedReferenceDate;
+        }
+
+        return seedCandidate;
+    }
+
     /// <summary>
     /// Get the datetime before or equal to the limit datetime
     /// using the recurrence interval.
@@ -125,7 +188,7 @@ internal sealed class RecurrenceRuleEvaluator
     /// <param name="limit"></param>
     /// <returns></returns>
     /// <exception cref="EvaluationException"></exception>
-    private ZonedDateTime SkipToByInterval(ZonedDateTime start, ZonedDateTime limit)
+    private ZonedDateTime SkipToByInterval(ZonedDateTime start, ZonedDateTime limit, long offset = 0)
     {
         var diff = limit - start;
 
@@ -184,9 +247,9 @@ internal sealed class RecurrenceRuleEvaluator
 
         throw new EvaluationException($"Invalid frequency type {_frequency}");
 
-        long FromInterval(long value) => _interval * (value / _interval);
+        long FromInterval(long value) => Math.Max(0, _interval * (value / _interval - offset));
 
-        int FromIntervalInt(int value) => _interval * (value / _interval);
+        int FromIntervalInt(int value) => Math.Max(0, _interval * (value / _interval - (int)offset));
     }
 
     private IEnumerable<ZonedDateTime> BySetPosition()

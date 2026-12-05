@@ -19,16 +19,18 @@ internal class TodoEvaluator : RecurringEvaluator
 
     protected override IDateTimeZoneProvider TimeZoneProvider => Todo.CalendarTimeZoneProvider;
 
-    protected override EvaluationPeriod EvaluateRDate(DataTypes.Period rdate, DateTimeZone referenceTimeZone)
+    protected override EvaluationPeriod EvaluateRDate(
+        DataTypes.Period rdate,
+        DateTimeZone referenceTimeZone,
+        OccurrenceDurationCalculator durationCalculator)
     {
         var start = rdate.StartTime.ToZonedOrDefault(referenceTimeZone, TimeZoneProvider);
 
         ZonedDateTime end;
         if (rdate.Duration is { } duration)
         {
-            end = start.LocalDateTime
-                .Plus(duration.GetNominalPart())
-                .InZoneRelativeTo(start)
+            end = start
+                .PlusNominal(duration.GetNominalPart())
                 .Plus(duration.GetTimePart());
         }
         else if (rdate.EndTime is { } dtEnd)
@@ -48,13 +50,14 @@ internal class TodoEvaluator : RecurringEvaluator
         else
         {
             // Use event
-            end = GetEnd(start);
+            end = durationCalculator.CalculateEnd(start);
         }
 
         return new EvaluationPeriod(start, end);
     }
 
-    protected override ZonedDateTime GetEnd(ZonedDateTime start)
+    protected internal override OccurrenceDurationCalculator GetDurationCalculator(
+        DateTimeZone evaluationTimeZone)
     {
         var dtStart = Todo.DtStart;
 
@@ -67,24 +70,21 @@ internal class TodoEvaluator : RecurringEvaluator
 
             // Add nominal values (weeks & days) to local time
             // and then add accurate time to zoned time.
-            return start.LocalDateTime
-                .Plus(duration.GetNominalPart())
-                .InZoneRelativeTo(start)
-                .Plus(duration.GetTimePart());
+            return new(duration.GetNominalPart(), duration.GetTimePart());
         }
 
         if (Todo.Due is { } due && dtStart is not null)
         {
             var exactDuration = due
-                .ToZonedOrDefault(start.Zone, TimeZoneProvider)
+                .ToZonedOrDefault(evaluationTimeZone, TimeZoneProvider)
                 .ToInstant()
-                .Minus(dtStart.ToZonedOrDefault(start.Zone, TimeZoneProvider).ToInstant());
+                .Minus(dtStart.ToZonedOrDefault(evaluationTimeZone, TimeZoneProvider).ToInstant());
 
-            return start.Plus(exactDuration);
+            return new(exactDuration);
         }
 
-        // No due date, just return start
-        return start;
+        // No due date, just return empty
+        return OccurrenceDurationCalculator.Zero;
     }
 
     public override IEnumerable<EvaluationPeriod> Evaluate(CalDateTime referenceDate, DateTimeZone timeZone, Instant? periodStart, EvaluationOptions? options)

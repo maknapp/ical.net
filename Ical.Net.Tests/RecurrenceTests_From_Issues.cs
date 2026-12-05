@@ -469,7 +469,7 @@ public class RecurrenceTests_From_Issues
 
         var referenceDate = new CalDateTime(2025, 11, 07, 0, 0, 0, "Central Standard Time");
         var start = referenceDate.ToZonedDateTime();
-        var recurringPeriods = rp.Evaluate(referenceDate, start);
+        var recurringPeriods = rp.Evaluate(referenceDate, start.Zone);
 
         var result = recurringPeriods.FirstOrDefault();
 

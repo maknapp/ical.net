@@ -21,30 +21,19 @@ internal abstract class RecurringEvaluator : IEvaluator
         Recurrable = obj;
     }
 
-    /// <summary>
-    /// Evaluates the RRule component.
-    /// </summary>
-    /// <param name="referenceDate"></param>
-    /// <param name="periodStart">The beginning date of the range to evaluate.</param>
-    /// <param name="options"></param>
-    protected IEnumerable<ZonedDateTime> EvaluateRRule(CalDateTime referenceDate, DateTimeZone timeZone, Instant? periodStart, EvaluationOptions? options)
-    {
-        if (Recurrable.RecurrenceRule is null)
-            return [];
-
-        var ruleEvaluator = new RecurrenceRuleEvaluator(Recurrable.RecurrenceRule, referenceDate, timeZone, periodStart, TimeZoneProvider, options);
-
-        return ruleEvaluator.Evaluate();
-    }
-
-    protected abstract EvaluationPeriod EvaluateRDate(DataTypes.Period rdate, DateTimeZone referenceTimeZone);
+    protected abstract EvaluationPeriod EvaluateRDate(
+        DataTypes.Period rdate,
+        DateTimeZone referenceTimeZone,
+        OccurrenceDurationCalculator durationCalculator);
 
     /// <summary> Evaluates the RDate component. </summary>
     protected SortedSet<EvaluationPeriod> EvaluateRDate(DateTimeZone referenceTimeZone)
     {
+        var durationCalculator = GetDurationCalculator(referenceTimeZone);
+
         var result = Recurrable.RecurrenceDates
             .GetAllPeriodsByKind(PeriodKind.Period, PeriodKind.DateOnly, PeriodKind.DateTime)
-            .Select(x => EvaluateRDate(x, referenceTimeZone))
+            .Select(x => EvaluateRDate(x, referenceTimeZone, durationCalculator))
             // Convert overflow exceptions to expected ones.
             .HandleEvaluationExceptions();
 
@@ -64,7 +53,8 @@ internal abstract class RecurringEvaluator : IEvaluator
     /// </summary>
     /// <param name="start">Start of an occurrence</param>
     /// <returns>End of an occurrence</returns>
-    protected abstract ZonedDateTime GetEnd(ZonedDateTime start);
+    protected internal abstract OccurrenceDurationCalculator GetDurationCalculator(
+        DateTimeZone evaluationTimeZone);
 
     protected abstract IDateTimeZoneProvider TimeZoneProvider { get; }
 
@@ -73,20 +63,34 @@ internal abstract class RecurringEvaluator : IEvaluator
         ZonedDateTime periodStart,
         EvaluationOptions? options) => Evaluate(referenceDate, periodStart.Zone, periodStart.ToInstant(), options);
 
-    /// <summary>
-    /// Gets the earliest start of an occurrence that can still be running at <paramref name="periodStart"/>.
-    /// </summary>
-    private Instant? GetEarliestOverlappingStart(ZonedDateTime reference, Instant? periodStart)
+    private IEnumerable<EvaluationPeriod> CreatePeriods(
+        CalDateTime referenceDate,
+        ZonedDateTime zonedReference,
+        Instant? periodStart,
+        EvaluationOptions? options)
     {
-        if (periodStart is null)
+        var durationCalculator = GetDurationCalculator(zonedReference.Zone);
+
+        // Only add referenceDate if there is no RecurrenceRule. This is in line
+        // with RFC 5545 which requires DTSTART to match any RRULE. If it doesn't, the behaviour
+        // is undefined. It seems to be good practice not to return the referenceDate in this case.
+
+        if (Recurrable.RecurrenceRule is null)
         {
-            return null;
+            yield return new EvaluationPeriod(zonedReference, durationCalculator.CalculateEnd(zonedReference));
+            yield break;
         }
 
-        var length = GetEnd(reference).ToInstant() - reference.ToInstant();
+        var ruleEvaluator = new RecurrenceRuleEvaluator(Recurrable.RecurrenceRule, referenceDate, zonedReference.Zone, TimeZoneProvider, options);
 
-        // Nominal durations can be an hour longer across a daylight saving change
-        return periodStart.Value - length - NodaTime.Duration.FromHours(1);
+        var rruleOccurrences = periodStart is { } startInstant
+            ? ruleEvaluator.Evaluate(startInstant, durationCalculator)
+            : ruleEvaluator.Evaluate();
+
+        foreach (var occurrence in rruleOccurrences)
+        {
+            yield return new EvaluationPeriod(occurrence, durationCalculator.CalculateEnd(occurrence));
+        }
     }
 
     public virtual IEnumerable<EvaluationPeriod> Evaluate(
@@ -98,15 +102,7 @@ internal abstract class RecurringEvaluator : IEvaluator
         // Evaluate recurrence in the reference zone
         var zonedReference = referenceDate.ToZonedOrDefault(timeZone, TimeZoneProvider);
 
-        // Only add referenceDate if there is no RecurrenceRule. This is in line
-        // with RFC 5545 which requires DTSTART to match any RRULE. If it doesn't, the behaviour
-        // is undefined. It seems to be good practice not to return the referenceDate in this case.
-        var rruleOccurrences = Recurrable.RecurrenceRule is null
-            ? [zonedReference]
-            : EvaluateRRule(referenceDate, zonedReference.Zone, GetEarliestOverlappingStart(zonedReference, periodStart), options);
-
-        var periods = rruleOccurrences
-            .Select(start => new EvaluationPeriod(start, GetEnd(start)));
+        var periods = CreatePeriods(referenceDate, zonedReference, periodStart, options);
 
         // Merge with recurrence dates if there are any
         if (!Recurrable.RecurrenceDates.IsEmpty())

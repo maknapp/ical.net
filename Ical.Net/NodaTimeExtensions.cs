@@ -53,6 +53,20 @@ public static class NodaTimeExtensions
         }
     }
 
+    internal static ZonedDateTime PlusNominal(
+        this ZonedDateTime value,
+        NodaTime.Period period)
+    {
+        if (period == NodaTime.Period.Zero)
+        {
+            return value;
+        }
+
+        return value.LocalDateTime
+            .Plus(period)
+            .InZoneRelativeTo(value);
+    }
+
     /// <summary>
     /// Sets the day of the month to the target day
     /// or the nearest day of the month.
