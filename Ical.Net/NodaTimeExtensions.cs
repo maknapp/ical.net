@@ -90,6 +90,27 @@ public static class NodaTimeExtensions
 
     internal static LocalDate AtStartOfMonth(this LocalDate value) => new(value.Year, value.Month, 1);
 
+    internal static LocalDate AtEndOfMonth(this LocalDate value)
+    {
+        var year = value.Year;
+        var month = value.Month;
+        var daysInMonth = value.Calendar.GetDaysInMonth(year, month);
+
+        return new LocalDate(year, month, daysInMonth);
+    }
+
+    internal static LocalDate AtEndOfYear(this LocalDate value)
+    {
+        var year = value.Year;
+        var daysInMonth = value.Calendar.GetDaysInMonth(year, 12);
+
+        return new LocalDate(year, 12, daysInMonth);
+    }
+
+    private static readonly LocalTime EndOfDay = new(23, 59, 59);
+
+    internal static LocalDateTime AtEndOfDay(this LocalDate value) => value.At(EndOfDay);
+
     /// <summary>
     /// Returns the same date if the day of week is already
     /// the target day of week, else the next date matching

@@ -69,19 +69,19 @@ internal abstract class RecurringEvaluator : IEvaluator
         Instant? periodStart,
         EvaluationOptions? options)
     {
+        var recurrenceRule = Recurrable.RecurrenceRule;
         var durationCalculator = GetDurationCalculator(zonedReference.Zone);
 
         // Only add referenceDate if there is no RecurrenceRule. This is in line
         // with RFC 5545 which requires DTSTART to match any RRULE. If it doesn't, the behaviour
         // is undefined. It seems to be good practice not to return the referenceDate in this case.
-
-        if (Recurrable.RecurrenceRule is null)
+        if (recurrenceRule is null)
         {
             yield return new EvaluationPeriod(zonedReference, durationCalculator.CalculateEnd(zonedReference));
             yield break;
         }
 
-        var ruleEvaluator = new RecurrenceRuleEvaluator(Recurrable.RecurrenceRule, referenceDate, zonedReference.Zone, TimeZoneProvider, options);
+        var ruleEvaluator = new RecurrenceRuleEvaluator(recurrenceRule, referenceDate, zonedReference.Zone, TimeZoneProvider, options);
 
         var rruleOccurrences = periodStart is { } startInstant
             ? ruleEvaluator.Evaluate(startInstant, durationCalculator)

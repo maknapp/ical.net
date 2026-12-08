@@ -134,122 +134,201 @@ internal sealed class RecurrenceRuleEvaluator
     {
         var startZoned = startInstant.InZone(_zonedReferenceDate.Zone);
 
-        var seedCandidate = SkipToByInterval(_zonedReferenceDate, startZoned);
+        var maxSetIndex = GetEvaluationSetIndex(startZoned);
 
-        if (seedCandidate == _zonedReferenceDate)
-        {
-            // If the seed candidate is the reference date, then
-            // it is already the earliest possible seed.
-            return seedCandidate;
-        }
-
-        // Check if the previous interval would overlap with
-        // the current seed start value. If so, then move the
-        // seed back to the previous interval.
-        var offset = 1;
-        var referenceStartInstant = _zonedReferenceDate.ToInstant();
-        while (seedCandidate.ToInstant() > referenceStartInstant)
-        {
-            // Get the previous seed by adding from the reference date with an interval offset.
-            // This avoids calculating the previous seed by subtracting period values, which
-            // can cause issues (e.g. plus P1M minus P1M is not always the same).
-            var previousSeed = SkipToByInterval(_zonedReferenceDate, startZoned, offset++);
-
-            var previousSeedEnd = durationCalculator.CalculateEnd(previousSeed);
-
-            // If the previous seed cannot overlap with the start instant,
-            // then use the seed candidate as the seed.
-            if (previousSeedEnd.ToInstant() <= startInstant)
-            {
-                break;
-            }
-
-            // The previous seed overlaps with the start instant,
-            // so keep looking backwards until we find a non-overlapping seed.
-            seedCandidate = previousSeed;
-        }
-
-        //Debug.Assert(seedCandidate == seedCandidate2, "Seed candidate mismatch between two methods of calculating the seed.");
-
-        // Make sure the value is never earlier than the reference date
-        if (seedCandidate.ToInstant() < referenceStartInstant)
+        if (maxSetIndex <= 0)
         {
             return _zonedReferenceDate;
         }
 
-        return seedCandidate;
+        bool IsOverlapPossible(long seedIndex)
+        {
+            var seed = GetEvaluationSetSeed(seedIndex);
+            var latestPossibleStart = GetSeedEndInclusive(seed);
+            var latestPossibleEnd = durationCalculator.CalculateEnd(latestPossibleStart);
+
+            return latestPossibleEnd.ToInstant() > startInstant;
+        }
+
+        // In order to skip evaluation of sets, occurrence overlap must be considered.
+        // Assuming occurrence overlap is uncommon, the fast path is to test just the
+        // previous set to see if it is possible to produce an occurrence in the previous
+        // evaluation set that would end after the given start instant.
+        if (!IsOverlapPossible(maxSetIndex - 1))
+        {
+            // The previous evaluation set cannot produce an occurrence that
+            // would overlap the start instant. Skip directly to the seed for
+            // the start instant.
+            return GetEvaluationSetSeed(maxSetIndex);
+        }
+
+        // The previous set index was just tested and if it is
+        // zero, then there is nothing to skip.
+        if (maxSetIndex == 1)
+        {
+            return _zonedReferenceDate;
+        }
+
+        // Binary-search the offsets for the latest seed interval that does not
+        // overlap the requested start instant.
+        var lowIndex = 0L;
+        // Start with max - 2 because max - 1 was already tested above
+        var highIndex = maxSetIndex - 2;
+        var latestNonOverlappingSetIndex = -1L;
+
+        while (lowIndex <= highIndex)
+        {
+            var setIndex = lowIndex + (highIndex - lowIndex) / 2;
+
+            if (!IsOverlapPossible(setIndex))
+            {
+                latestNonOverlappingSetIndex = setIndex;
+                lowIndex = setIndex + 1;
+            }
+            else
+            {
+                highIndex = setIndex - 1;
+            }
+        }
+
+        if (latestNonOverlappingSetIndex <= 0)
+        {
+            return _zonedReferenceDate;
+        }
+
+        var evaluationStartTime = GetEvaluationSetSeed(latestNonOverlappingSetIndex);
+
+        // Make sure the value is never earlier than the reference date
+        if (evaluationStartTime.ToInstant() < _zonedReferenceDate.ToInstant())
+        {
+            return _zonedReferenceDate;
+        }
+
+        return evaluationStartTime;
     }
 
     /// <summary>
-    /// Get the datetime before or equal to the limit datetime
-    /// using the recurrence interval.
+    /// Gets the end of the interval represented by <paramref name="seed"/>.
+    /// This is the latest <see cref="ZonedDateTime"/> that could be produced
+    /// during evalution of the <paramref name="seed"/> value if the BY rules
+    /// were set accordingly.
     /// </summary>
-    /// <param name="start"></param>
-    /// <param name="limit"></param>
-    /// <returns></returns>
-    /// <exception cref="EvaluationException"></exception>
-    private ZonedDateTime SkipToByInterval(ZonedDateTime start, ZonedDateTime limit, long offset = 0)
+    private ZonedDateTime GetSeedEndInclusive(ZonedDateTime seed)
     {
-        var diff = limit - start;
+        return _frequency switch
+        {
+            FrequencyType.Secondly => seed,
 
-        if (diff <= NodaTime.Duration.Zero)
+            FrequencyType.Minutely => seed.LocalDateTime
+                .With(static x => new LocalTime(x.Hour, x.Minute, 59))
+                .InZoneRelativeTo(seed),
+
+            FrequencyType.Hourly => seed.LocalDateTime
+                .With(static x => new LocalTime(x.Hour, 59, 59))
+                .InZoneRelativeTo(seed),
+
+            FrequencyType.Daily => seed.Date.AtEndOfDay().InZoneRelativeTo(seed),
+
+            FrequencyType.Weekly => seed.Date
+                .CurrentOrPrevious(_firstDayOfWeek)
+                .PlusDays(6)
+                .AtEndOfDay()
+                .InZoneRelativeTo(seed),
+
+            FrequencyType.Monthly => seed.Date
+                .AtEndOfMonth()
+                .AtEndOfDay()
+                .InZoneRelativeTo(seed),
+
+            // With ByWeekNo, the seed represents a week year relative
+            // to the reference week year instead of the actual year.
+            // The result of this could be earlier than the seed value.
+            FrequencyType.Yearly when _rule.ByWeekNo => GetEndOfWeekYear(
+                GetWeekYearBasedOnReferenceWeekYear(seed.Date))
+                .AtEndOfDay()
+                .InZoneRelativeTo(seed),
+
+            FrequencyType.Yearly => seed.Date
+                .AtEndOfYear()
+                .AtEndOfDay()
+                .InZoneRelativeTo(seed),
+
+            _ => throw new EvaluationException($"Invalid frequency type {_frequency}")
+        };
+    }
+
+    /// <summary>
+    /// Gets the seed date of the requested evaluation set.
+    /// </summary>
+    private ZonedDateTime GetEvaluationSetSeed(long setIndex)
+    {
+        var start = _zonedReferenceDate;
+
+        if (setIndex <= 0)
         {
             return start;
         }
 
+        var diffByFrequency = _interval * setIndex;
+
         // Handle time
-        NodaTime.Duration time;
-        switch (_frequency)
+        return _frequency switch
         {
-            case FrequencyType.Secondly:
-                time = NodaTime.Duration.FromSeconds(FromInterval((long) diff.TotalSeconds));
-                return start.Plus(time);
-            case FrequencyType.Minutely:
-                time = NodaTime.Duration.FromMinutes(FromInterval((long) diff.TotalMinutes));
-                return start.Plus(time);
-            case FrequencyType.Hourly:
-                time = NodaTime.Duration.FromHours(FromInterval((long) diff.TotalHours));
-                return start.Plus(time);
+            FrequencyType.Secondly => start.Plus(NodaTime.Duration.FromSeconds(diffByFrequency)),
+            FrequencyType.Minutely => start.Plus(NodaTime.Duration.FromMinutes(diffByFrequency)),
+            FrequencyType.Hourly => start.Plus(NodaTime.Duration.FromHours(diffByFrequency)),
+
+            FrequencyType.Daily => start.Date.PlusDays((int) diffByFrequency)
+                .At(_referenceTimeOfDay)
+                .InZoneLeniently(start.Zone),
+
+            FrequencyType.Weekly => start.Date.PlusWeeks((int) diffByFrequency)
+                .At(_referenceTimeOfDay)
+                .InZoneLeniently(start.Zone),
+
+            FrequencyType.Monthly => start.Date.PlusMonths((int) diffByFrequency)
+                .AtNearestDayOfMonth(_zonedReferenceDate.Day)
+                .At(_referenceTimeOfDay)
+                .InZoneLeniently(start.Zone),
+
+            FrequencyType.Yearly => start.Date.PlusYears((int) diffByFrequency)
+                .AtNearestDayOfMonth(_zonedReferenceDate.Day)
+                .At(_referenceTimeOfDay)
+                .InZoneLeniently(start.Zone),
+
+            _ => throw new EvaluationException($"Invalid frequency type {_frequency}"),
+        };
+    }
+
+    /// <summary>
+    /// Gets the evaluation set index that contains the specified value
+    /// within its evaluation range.
+    /// </summary>
+    private long GetEvaluationSetIndex(ZonedDateTime value)
+    {
+        var start = _zonedReferenceDate;
+        var diff = value - start;
+
+        if (diff <= NodaTime.Duration.Zero)
+        {
+            return 0;
         }
 
-        // Handle nominal
-        NodaTime.Period nominalDiff;
-        int nominalByInterval;
-        switch (_frequency)
+        var diffByFrequency = _frequency switch
         {
-            case FrequencyType.Daily:
-                nominalDiff = NodaTime.Period.Between(start.Date, limit.Date, PeriodUnits.Days);
-                nominalByInterval = FromIntervalInt(nominalDiff.Days);
-                return start.Date.PlusDays(nominalByInterval)
-                    .At(_referenceTimeOfDay)
-                    .InZoneLeniently(start.Zone);
-            case FrequencyType.Weekly:
-                nominalDiff = NodaTime.Period.Between(start.Date, limit.Date, PeriodUnits.Weeks);
-                nominalByInterval = FromIntervalInt(nominalDiff.Weeks);
-                return start.Date.PlusWeeks(nominalByInterval)
-                    .At(_referenceTimeOfDay)
-                    .InZoneLeniently(start.Zone);
-            case FrequencyType.Monthly:
-                nominalDiff = NodaTime.Period.Between(start.Date, limit.Date, PeriodUnits.Months);
-                nominalByInterval = FromIntervalInt(nominalDiff.Months);
-                return start.Date.PlusMonths(nominalByInterval)
-                    .AtNearestDayOfMonth(_zonedReferenceDate.Day)
-                    .At(_referenceTimeOfDay)
-                    .InZoneLeniently(start.Zone);
-            case FrequencyType.Yearly:
-                nominalDiff = NodaTime.Period.Between(start.Date, limit.Date, PeriodUnits.Years);
-                nominalByInterval = FromIntervalInt(nominalDiff.Years);
-                return start.Date.PlusYears(nominalByInterval)
-                    .AtNearestDayOfMonth(_zonedReferenceDate.Day)
-                    .At(_referenceTimeOfDay)
-                    .InZoneLeniently(start.Zone);
-        }
+            FrequencyType.Secondly => (long) diff.TotalSeconds,
+            FrequencyType.Minutely => (long) diff.TotalMinutes,
+            FrequencyType.Hourly => (long) diff.TotalHours,
+            FrequencyType.Daily => NodaTime.Period.Between(start.Date, value.Date, PeriodUnits.Days).Days,
+            FrequencyType.Weekly => NodaTime.Period.Between(start.Date, value.Date, PeriodUnits.Weeks).Weeks,
+            FrequencyType.Monthly => NodaTime.Period.Between(start.Date, value.Date, PeriodUnits.Months).Months,
+            FrequencyType.Yearly => NodaTime.Period.Between(start.Date, value.Date, PeriodUnits.Years).Years,
+            _ => throw new EvaluationException($"Invalid frequency type {_frequency}"),
+        };
 
-        throw new EvaluationException($"Invalid frequency type {_frequency}");
+        var setsToSkip = diffByFrequency / _interval;
 
-        long FromInterval(long value) => Math.Max(0, _interval * (value / _interval - offset));
-
-        int FromIntervalInt(int value) => Math.Max(0, _interval * (value / _interval - (int)offset));
+        return setsToSkip;
     }
 
     private IEnumerable<ZonedDateTime> BySetPosition()
@@ -1198,6 +1277,12 @@ internal sealed class RecurrenceRuleEvaluator
         }
 
         return weekYear;
+    }
+
+    private LocalDate GetEndOfWeekYear(int weekYear)
+    {
+        var weeks = _weekYearRule.GetWeeksInWeekYear(weekYear);
+        return _weekYearRule.GetLocalDate(weekYear, weeks, _firstDayOfWeek).PlusDays(6);
     }
 
     private IEnumerable<ZonedDateTime> ByMonth()
